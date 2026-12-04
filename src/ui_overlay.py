@@ -3,7 +3,7 @@ from PySide6.QtGui import QPainter, QColor, QBrush, QTextCursor
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QComboBox, QApplication, QInputDialog, QMessageBox, QProgressBar,
-    QCheckBox, QFrame, QTextEdit
+    QCheckBox, QTextEdit
 )
 
 
@@ -32,8 +32,6 @@ class FloatingTranslatorWindow(QWidget):
     mic_toggle_changed = Signal(bool)
     spk_toggle_changed = Signal(bool)
     test_audio_requested = Signal()
-    prompt_accepted = Signal()
-    prompt_dismissed = Signal()
 
     def __init__(self):
         super().__init__()
@@ -49,7 +47,6 @@ class FloatingTranslatorWindow(QWidget):
         root.setContentsMargins(16, 10, 16, 12)
         root.setSpacing(6)
 
-        # 第一列：標題 + 按鈕 + 右上角 最小化/最大化/關閉
         header = QHBoxLayout()
         self.title_lbl = QLabel("RealTimeTranslateCat | 待命中")
         self.title_lbl.setStyleSheet("color: #9DD2FF; font-size: 12px; font-weight: bold;")
@@ -89,26 +86,6 @@ class FloatingTranslatorWindow(QWidget):
         header.addWidget(self.btn_close)
         root.addLayout(header)
 
-        # 非阻塞式音訊偵測提示條
-        self.prompt_bar = QFrame()
-        self.prompt_bar.setStyleSheet("background: #1E3A5F; border-radius: 6px; padding: 4px;")
-        p_layout = QHBoxLayout(self.prompt_bar)
-        p_layout.setContentsMargins(8, 4, 8, 4)
-        p_lbl = QLabel("偵測到音訊進出，是否立即開始翻譯紀錄？")
-        p_lbl.setStyleSheet("color: #FFFFFF; font-size: 12px;")
-        btn_yes = QPushButton("開始")
-        btn_yes.setStyleSheet("background: #1A73E8; color: #FFF; border-radius: 4px; padding: 2px 10px;")
-        btn_yes.clicked.connect(self._on_prompt_yes)
-        btn_no = QPushButton("略過")
-        btn_no.setStyleSheet("background: #3C4043; color: #DDD; border-radius: 4px; padding: 2px 10px;")
-        btn_no.clicked.connect(self._on_prompt_no)
-        p_layout.addWidget(p_lbl, 1)
-        p_layout.addWidget(btn_yes)
-        p_layout.addWidget(btn_no)
-        self.prompt_bar.hide()
-        root.addWidget(self.prompt_bar)
-
-        # 第二列：輸入語言 + 翻譯語言 + 音源勾選
         lang_row = QHBoxLayout()
         self.src_combo = QComboBox()
         for label, code in SOURCE_LANG_OPTIONS:
@@ -142,7 +119,6 @@ class FloatingTranslatorWindow(QWidget):
         lang_row.addWidget(self.chk_spk)
         root.addLayout(lang_row)
 
-        # 第三列：即時音量錶
         meter_row = QHBoxLayout()
         lbl_m = QLabel("Mic:")
         lbl_m.setStyleSheet("color: #9AA0A6; font-size: 10px;")
@@ -166,7 +142,6 @@ class FloatingTranslatorWindow(QWidget):
         meter_row.addWidget(self.spk_bar, 1)
         root.addLayout(meter_row)
 
-        # 第四列：左右雙欄逐字稿區（左：原文 / 右：翻譯文）
         cols_header = QHBoxLayout()
         h_left = QLabel("原文逐字稿")
         h_left.setStyleSheet("color: #9AA0A6; font-size: 11px; font-weight: bold;")
@@ -198,17 +173,22 @@ class FloatingTranslatorWindow(QWidget):
         cols.addWidget(self.target_box, 1)
         root.addLayout(cols, 1)
 
-        # 第五列：靜音倒數與開始/結束按鈕
         footer = QHBoxLayout()
         self.silence_lbl = QLabel("無音訊自動結束: 60s")
         self.silence_lbl.setStyleSheet("color: #9AA0A6; font-size: 11px;")
 
         self.btn_start = QPushButton("開始紀錄")
-        self.btn_start.setStyleSheet("background: #1A73E8; color: #FFF; border-radius: 6px; padding: 4px 12px;")
+        self.btn_start.setStyleSheet(
+            "QPushButton {background: #1A73E8; color: #FFF; border-radius: 6px; padding: 5px 14px; font-weight: bold;}"
+            "QPushButton:disabled {background: #3C4043; color: #888;}"
+        )
         self.btn_start.clicked.connect(self.start_requested.emit)
 
         self.btn_stop = QPushButton("結束並存檔")
-        self.btn_stop.setStyleSheet("background: #D93025; color: #FFF; border-radius: 6px; padding: 4px 12px;")
+        self.btn_stop.setStyleSheet(
+            "QPushButton {background: #D93025; color: #FFF; border-radius: 6px; padding: 5px 14px; font-weight: bold;}"
+            "QPushButton:disabled {background: #3C4043; color: #888;}"
+        )
         self.btn_stop.setEnabled(False)
         self.btn_stop.clicked.connect(self.stop_requested.emit)
 
@@ -218,7 +198,7 @@ class FloatingTranslatorWindow(QWidget):
         root.addLayout(footer)
 
         screen = QApplication.primaryScreen().availableGeometry()
-        self.resize(620, 320)
+        self.resize(620, 310)
         self.move(screen.width() - 640, 20)
         self._drag_pos = None
         self._committed_src: list[str] = []
@@ -236,17 +216,6 @@ class FloatingTranslatorWindow(QWidget):
             self.showNormal()
         else:
             self.showMaximized()
-
-    def show_audio_prompt(self):
-        self.prompt_bar.show()
-
-    def _on_prompt_yes(self):
-        self.prompt_bar.hide()
-        self.prompt_accepted.emit()
-
-    def _on_prompt_no(self):
-        self.prompt_bar.hide()
-        self.prompt_dismissed.emit()
 
     def _ask_api_key(self):
         dlg = QInputDialog(self)
@@ -274,7 +243,6 @@ class FloatingTranslatorWindow(QWidget):
         self.btn_start.setEnabled(not active)
         self.btn_stop.setEnabled(active)
         if active:
-            self.prompt_bar.hide()
             self.clear_transcripts()
         self.set_status_text("紀錄翻譯中" if active else "待命中")
 

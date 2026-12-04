@@ -48,7 +48,7 @@ class GeminiLiveTranslator(QObject):
         logger.info("Connecting WebSocket (source=%s, target=%s)", self.source_lang, self.target_lang)
 
         try:
-            async with websockets.connect(ws_url) as ws:
+            async with websockets.connect(ws_url, ping_interval=None, close_timeout=5) as ws:
                 input_trans_cfg = {}
                 if self.source_lang and self.source_lang != "auto":
                     input_trans_cfg["languageCodes"] = [self.source_lang]
@@ -108,7 +108,7 @@ class GeminiLiveTranslator(QObject):
                             if "text" in part:
                                 tgt_buf += part["text"]
 
-                        is_final = sc.get("turnComplete", False)
+                        is_final = bool(sc.get("turnComplete", False) or sc.get("generationComplete", False))
                         if src_buf or tgt_buf:
                             self.subtitle_received.emit(
                                 self.current_speaker, src_buf.strip(), tgt_buf.strip(), is_final
