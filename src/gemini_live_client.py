@@ -1,0 +1,132 @@
+import asyncio
+import base64
+import json
+import websockets
+from PySide6.QtCore import QObject, Signal
+
+try:
+    from google import genai
+except ImportError:
+    genai = None
+
+
+class GeminiLiveTranslator(QObject):
+    subtitle_received = Signal(str, str, str, bool)  # speaker_id, source, target, is_final
+    status_changed = Signal(str)
+
+    def __init__(self, api_key: str, source_lang: str = "auto", target_lang: str = "zh-TW"):
+        super().__init__()
+        self.api_key = api_key
+        self.source_lang = source_lang
+        self.target_lang = target_lang
+        self.current_speaker = "spk_1"
+        self._stop_event = None
+
+    async def run(self, pcm16_async_queue: asyncio.Queue):
+        if not self.api_key:
+            self.status_changed.emit("錯誤：尚未設定 Gemini API Key")
+            return
+
+        ws_url = (
+            "wss://generativelanguage.googleapis.com/ws/"
+            "google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+            f"?key={self.api_key}"
+        )
+        self._stop_event = asyncio.Event()
+        self.status_changed.emit("正在連線 Gemini 4 Live Translate...")
+
+        try:
+            async with websockets.connect(ws_url) as ws:
+                input_trans_cfg = {}
+                if self.source_lang and self.source_lang != "auto":
+                    input_trans_cfg["languageCodes"] = [self.source_lang]
+
+                setup_msg = {
+                    "setup": {
+                        "model": "models/gemini-4-live-translate",
+                        "inputAudioTranscription": input_trans_cfg,
+                        "outputAudioTranscription": {},
+                        "generationConfig": {
+                            "responseModalities": ["AUDIO"],
+                            "translationConfig": {
+                                "targetLanguageCode": self.target_lang,
+                                "echoTargetLanguage": False,
+                            },
+                        },
+                    }
+                }
+                await ws.send(json.dumps(setup_msg))
+                setup_resp = await ws.recv()
+                if "error" in setup_resp.lower():
+                    self.status_changed.emit(f"連線設定失敗: {setup_resp[:120]}")
+                    return
+                self.status_changed.emit("即時翻譯中")
+
+                async def send_audio():
+                    while not self._stop_event.is_set():
+                        try:
+                            pcm16_bytes = await asyncio.wait_for(pcm16_async_queue.get(), timeout=0.2)
+                        except asyncio.TimeoutError:
+                            continue
+                        payload = {
+                            "realtimeInput": {
+                                "mediaChunks": [{
+                                    "mimeType": "audio/pcm;rate=16000",
+                                    "data": base64.b64encode(pcm16_bytes).decode("ascii"),
+                                }]
+                            }
+                        }
+                        await ws.send(json.dumps(payload))
+
+                async def recv_subtitles():
+                    src_buf, tgt_buf = "", ""
+                    async for raw_msg in ws:
+                        if self._stop_event.is_set():
+                            break
+                        data = json.loads(raw_msg)
+                        sc = data.get("serverContent", {})
+
+                        # 原文轉錄 (inputTranscription)
+                        if "inputTranscription" in sc:
+                            src_buf += sc["inputTranscription"].get("text", "")
+
+                        # 譯文轉錄 (outputTranscription)
+                        if "outputTranscription" in sc:
+                            tgt_buf += sc["outputTranscription"].get("text", "")
+
+                        # 相容部分模型直接回傳 text part 的情況
+                        for part in sc.get("modelTurn", {}).get("parts", []):
+                            if "text" in part:
+                                tgt_buf += part["text"]
+
+                        is_final = sc.get("turnComplete", False)
+                        if src_buf or tgt_buf:
+                            self.subtitle_received.emit(
+                                self.current_speaker, src_buf.strip(), tgt_buf.strip(), is_final
+                            )
+                        if is_final:
+                            src_buf, tgt_buf = "", ""
+
+                await asyncio.gather(send_audio(), recv_subtitles())
+        except Exception as e:
+            self.status_changed.emit(f"連線錯誤: {e}")
+
+    def request_stop(self):
+        if self._stop_event:
+            self._stop_event.set()
+
+
+def generate_meeting_summary(api_key: str, utterances: list[dict]) -> str:
+    if not api_key or not genai or not utterances:
+        return ""
+    try:
+        client = genai.Client(api_key=api_key)
+        lines = [f"[{u['speaker_id']}] {u['source']} -> {u['target']}" for u in utterances]
+        prompt = (
+            "請根據以下雙語逐字稿，用繁體中文產出精簡的會議重點摘要與待辦事項（150字內）：\n\n"
+            + "\n".join(lines[-80:])
+        )
+        resp = client.models.generate_content(model="gemini-4-carbon", contents=prompt)
+        return resp.text.strip()
+    except Exception:
+        return ""
