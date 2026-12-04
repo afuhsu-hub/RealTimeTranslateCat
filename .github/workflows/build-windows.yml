@@ -35,8 +35,13 @@ jobs:
           choco install innosetup -y
 
       - name: Compile Windows 11 Installer
+	shell: cmd
         run: |
-          "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\RealTimeTranslateCat_Setup.iss
+          if exist "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" (
+            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\RealTimeTranslateCat_Setup.iss
+          ) else (
+            iscc installer\RealTimeTranslateCat_Setup.iss
+          )
 
       - name: Upload Installer Artifact
         uses: actions/upload-artifact@v4
