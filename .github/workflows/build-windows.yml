@@ -1,4 +1,4 @@
-name: Build Windows 11 Installer
+﻿name: Build Windows 11 Installer
 
 on:
   push:
@@ -35,7 +35,7 @@ jobs:
           choco install innosetup -y
 
       - name: Compile Windows 11 Installer
-	shell: cmd
+        shell: cmd
         run: |
           if exist "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" (
             "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\RealTimeTranslateCat_Setup.iss
