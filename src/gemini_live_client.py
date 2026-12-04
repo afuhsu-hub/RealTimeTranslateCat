@@ -1,6 +1,7 @@
-import asyncio
+﻿import asyncio
 import base64
 import json
+import logging
 import websockets
 from PySide6.QtCore import QObject, Signal
 
@@ -9,10 +10,19 @@ try:
 except ImportError:
     genai = None
 
+logger = logging.getLogger("RealTimeTranslateCat")
+
+
+def _to_text(msg) -> str:
+    if isinstance(msg, (bytes, bytearray)):
+        return msg.decode("utf-8", errors="replace")
+    return str(msg)
+
 
 class GeminiLiveTranslator(QObject):
     subtitle_received = Signal(str, str, str, bool)  # speaker_id, source, target, is_final
     status_changed = Signal(str)
+    session_ended = Signal()
 
     def __init__(self, api_key: str, source_lang: str = "auto", target_lang: str = "zh-TW"):
         super().__init__()
@@ -25,6 +35,7 @@ class GeminiLiveTranslator(QObject):
     async def run(self, pcm16_async_queue: asyncio.Queue):
         if not self.api_key:
             self.status_changed.emit("錯誤：尚未設定 Gemini API Key")
+            self.session_ended.emit()
             return
 
         ws_url = (
@@ -34,6 +45,7 @@ class GeminiLiveTranslator(QObject):
         )
         self._stop_event = asyncio.Event()
         self.status_changed.emit("正在連線 Gemini 4 Live Translate...")
+        logger.info("Connecting WebSocket (source=%s, target=%s)", self.source_lang, self.target_lang)
 
         try:
             async with websockets.connect(ws_url) as ws:
@@ -56,9 +68,10 @@ class GeminiLiveTranslator(QObject):
                     }
                 }
                 await ws.send(json.dumps(setup_msg))
-                setup_resp = await ws.recv()
+                setup_resp = _to_text(await ws.recv())
+                logger.info("Setup response: %s", setup_resp[:300])
                 if "error" in setup_resp.lower():
-                    self.status_changed.emit(f"連線設定失敗: {setup_resp[:120]}")
+                    self.status_changed.emit(f"連線設定失敗: {setup_resp[:100]}")
                     return
                 self.status_changed.emit("即時翻譯中")
 
@@ -83,18 +96,14 @@ class GeminiLiveTranslator(QObject):
                     async for raw_msg in ws:
                         if self._stop_event.is_set():
                             break
-                        data = json.loads(raw_msg)
+                        text_msg = _to_text(raw_msg)
+                        data = json.loads(text_msg)
                         sc = data.get("serverContent", {})
 
-                        # 原文轉錄 (inputTranscription)
                         if "inputTranscription" in sc:
                             src_buf += sc["inputTranscription"].get("text", "")
-
-                        # 譯文轉錄 (outputTranscription)
                         if "outputTranscription" in sc:
                             tgt_buf += sc["outputTranscription"].get("text", "")
-
-                        # 相容部分模型直接回傳 text part 的情況
                         for part in sc.get("modelTurn", {}).get("parts", []):
                             if "text" in part:
                                 tgt_buf += part["text"]
@@ -109,7 +118,10 @@ class GeminiLiveTranslator(QObject):
 
                 await asyncio.gather(send_audio(), recv_subtitles())
         except Exception as e:
+            logger.exception("WebSocket session error")
             self.status_changed.emit(f"連線錯誤: {e}")
+        finally:
+            self.session_ended.emit()
 
     def request_stop(self):
         if self._stop_event:
@@ -129,4 +141,5 @@ def generate_meeting_summary(api_key: str, utterances: list[dict]) -> str:
         resp = client.models.generate_content(model="gemini-4-carbon", contents=prompt)
         return resp.text.strip()
     except Exception:
+        logger.exception("Summary generation error")
         return ""

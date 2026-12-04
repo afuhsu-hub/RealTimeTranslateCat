@@ -1,5 +1,6 @@
 ﻿import asyncio
 import json
+import logging
 import os
 import sys
 import time
@@ -35,6 +36,15 @@ class RealTimeTranslateCatApp:
         self.root_dir = get_app_root()
         self.save_dir = os.path.join(self.root_dir, "savefile")
         os.makedirs(self.save_dir, exist_ok=True)
+        self.log_path = os.path.join(self.save_dir, "debug.log")
+
+        logging.basicConfig(
+            filename=self.log_path,
+            level=logging.INFO,
+            format="%(asctime)s [%(levelname)s] %(message)s",
+            encoding="utf-8",
+        )
+        logging.info("RealTimeTranslateCat started")
 
         cfg_dir = os.path.join(os.environ.get("LOCALAPPDATA", self.root_dir), "RealTimeTranslateCat")
         os.makedirs(cfg_dir, exist_ok=True)
@@ -81,6 +91,7 @@ class RealTimeTranslateCatApp:
         self.translator.api_key = key
         with open(self.config_path, "w", encoding="utf-8") as f:
             json.dump({"api_key": key}, f)
+        logging.info("API Key updated")
 
     def _setup_tray(self):
         icon_path = os.path.join(self.root_dir, "assets", "cat_icon.ico")
@@ -93,10 +104,13 @@ class RealTimeTranslateCatApp:
         act_show.triggered.connect(self.window.showNormal)
         act_open_dir = QAction("開啟 savefile 資料夾", self.app)
         act_open_dir.triggered.connect(lambda: os.startfile(self.save_dir) if os.name == "nt" else None)
+        act_open_log = QAction("開啟 debug.log 紀錄", self.app)
+        act_open_log.triggered.connect(lambda: os.startfile(self.log_path) if os.name == "nt" and os.path.exists(self.log_path) else None)
         act_quit = QAction("結束程式", self.app)
         act_quit.triggered.connect(self._quit_app)
         menu.addAction(act_show)
         menu.addAction(act_open_dir)
+        menu.addAction(act_open_log)
         menu.addSeparator()
         menu.addAction(act_quit)
         self.tray.setContextMenu(menu)
@@ -126,6 +140,7 @@ class RealTimeTranslateCatApp:
 
         self.translator.subtitle_received.connect(self._on_subtitle)
         self.translator.status_changed.connect(self.window.set_status_text)
+        self.translator.session_ended.connect(self._on_translator_ended)
 
     def _show_audio_test_info(self):
         msg = QMessageBox(self.window)
@@ -176,6 +191,12 @@ class RealTimeTranslateCatApp:
 
         threading.Thread(target=self._run_async_pipeline, daemon=True).start()
 
+    def _on_translator_ended(self):
+        if self.monitor.is_recording:
+            self.monitor.is_recording = False
+            self.window.btn_start.setEnabled(True)
+            self.window.btn_stop.setEnabled(False)
+
     def _run_async_pipeline(self):
         self._loop = asyncio.new_event_loop()
         asyncio.set_event_loop(self._loop)
@@ -190,7 +211,7 @@ class RealTimeTranslateCatApp:
                     continue
 
                 if source_type == "mic":
-                    self.translator.current_speaker = "spk_local (我方)"
+                    self.translator.current_speaker = "spk_local"
                 else:
                     self._vp_buffer.append(chunk)
                     if sum(len(c) for c in self._vp_buffer) >= 16000:
@@ -208,7 +229,7 @@ class RealTimeTranslateCatApp:
         self._loop.run_until_complete(runner())
 
     def _on_subtitle(self, speaker_id: str, source: str, target: str, is_final: bool):
-        name = "我方 (麥克風)" if speaker_id.startswith("spk_local") else self.voiceprint.get_display_name(speaker_id)
+        name = "我方" if speaker_id.startswith("spk_local") else self.voiceprint.get_display_name(speaker_id)
         self.window.update_subtitle(name, source, target, is_final)
         if is_final and (source or target):
             now_offset = time.time() - self.record_start_time
@@ -221,7 +242,7 @@ class RealTimeTranslateCatApp:
             })
 
     def stop_session(self, auto_triggered: bool = False):
-        if not self.monitor.is_recording:
+        if not self.monitor.is_recording and not self.utterances:
             return
         self.monitor.is_recording = False
         self.translator.request_stop()
@@ -239,6 +260,7 @@ class RealTimeTranslateCatApp:
             target_lang=self.translator.target_lang,
             duration_sec=duration,
         )
+        logging.info("Saved transcript to %s (%d utterances)", save_path, len(self.utterances))
         reason = "超過 60 秒無音訊輸入，已自動結束並儲存" if auto_triggered else "已手動結束並儲存"
         self.tray.showMessage("RealTimeTranslateCat", f"{reason}：{os.path.basename(save_path)}")
 

@@ -1,8 +1,9 @@
 ﻿from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QPainter, QColor, QBrush
+from PySide6.QtGui import QPainter, QColor, QBrush, QTextCursor
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QComboBox, QApplication, QInputDialog, QMessageBox, QProgressBar, QCheckBox, QFrame
+    QComboBox, QApplication, QInputDialog, QMessageBox, QProgressBar,
+    QCheckBox, QFrame, QTextEdit
 )
 
 
@@ -48,7 +49,7 @@ class FloatingTranslatorWindow(QWidget):
         root.setContentsMargins(16, 10, 16, 12)
         root.setSpacing(6)
 
-        # 第一列：標題 + 功能按鈕 + 右上角 最小化/最大化/關閉
+        # 第一列：標題 + 按鈕 + 右上角 最小化/最大化/關閉
         header = QHBoxLayout()
         self.title_lbl = QLabel("RealTimeTranslateCat | 待命中")
         self.title_lbl.setStyleSheet("color: #9DD2FF; font-size: 12px; font-weight: bold;")
@@ -66,17 +67,14 @@ class FloatingTranslatorWindow(QWidget):
             "QPushButton:hover {background: #3E424B;}"
         )
         self.btn_min = QPushButton("－")
-        self.btn_min.setToolTip("最小化隱藏至工具列")
         self.btn_min.setStyleSheet(win_btn_style)
         self.btn_min.clicked.connect(self.hide_to_tray_requested.emit)
 
         self.btn_max = QPushButton("□")
-        self.btn_max.setToolTip("最大化 / 還原")
         self.btn_max.setStyleSheet(win_btn_style)
         self.btn_max.clicked.connect(self._toggle_maximize)
 
         self.btn_close = QPushButton("✕")
-        self.btn_close.setToolTip("關閉程式")
         self.btn_close.setStyleSheet(
             "QPushButton {background: #2D2F33; color: #E0E0E0; border-radius: 4px; padding: 2px 8px; font-weight: bold;}"
             "QPushButton:hover {background: #D93025; color: #FFF;}"
@@ -91,7 +89,7 @@ class FloatingTranslatorWindow(QWidget):
         header.addWidget(self.btn_close)
         root.addLayout(header)
 
-        # 非阻塞式音訊偵測提示條（取代會卡住視窗的彈窗）
+        # 非阻塞式音訊偵測提示條
         self.prompt_bar = QFrame()
         self.prompt_bar.setStyleSheet("background: #1E3A5F; border-radius: 6px; padding: 4px;")
         p_layout = QHBoxLayout(self.prompt_bar)
@@ -168,17 +166,37 @@ class FloatingTranslatorWindow(QWidget):
         meter_row.addWidget(self.spk_bar, 1)
         root.addLayout(meter_row)
 
-        # 第四列：雙語雙行字幕
-        self.source_lbl = QLabel("可先講話或播放聲音測試上方音量條，確認正常後按開始紀錄")
-        self.source_lbl.setWordWrap(True)
-        self.source_lbl.setStyleSheet("color: #D0D7DE; font-size: 13px;")
+        # 第四列：左右雙欄逐字稿區（左：原文 / 右：翻譯文）
+        cols_header = QHBoxLayout()
+        h_left = QLabel("原文逐字稿")
+        h_left.setStyleSheet("color: #9AA0A6; font-size: 11px; font-weight: bold;")
+        h_right = QLabel("即時翻譯文")
+        h_right.setStyleSheet("color: #9DD2FF; font-size: 11px; font-weight: bold;")
+        cols_header.addWidget(h_left, 1)
+        cols_header.addWidget(h_right, 1)
+        root.addLayout(cols_header)
 
-        self.target_lbl = QLabel("")
-        self.target_lbl.setWordWrap(True)
-        self.target_lbl.setStyleSheet("color: #FFFFFF; font-size: 17px; font-weight: bold;")
+        cols = QHBoxLayout()
+        cols.setSpacing(8)
+        self.source_box = QTextEdit()
+        self.source_box.setReadOnly(True)
+        self.source_box.setPlaceholderText("語音轉文字原文將顯示於此...")
+        self.source_box.setStyleSheet(
+            "background: rgba(32, 35, 42, 210); color: #E0E0E0; border: 1px solid #3A3F4B; "
+            "border-radius: 6px; padding: 6px; font-size: 13px;"
+        )
 
-        root.addWidget(self.source_lbl)
-        root.addWidget(self.target_lbl)
+        self.target_box = QTextEdit()
+        self.target_box.setReadOnly(True)
+        self.target_box.setPlaceholderText("即時翻譯結果將顯示於此...")
+        self.target_box.setStyleSheet(
+            "background: rgba(32, 35, 42, 210); color: #FFFFFF; border: 1px solid #3A3F4B; "
+            "border-radius: 6px; padding: 6px; font-size: 14px; font-weight: bold;"
+        )
+
+        cols.addWidget(self.source_box, 1)
+        cols.addWidget(self.target_box, 1)
+        root.addLayout(cols, 1)
 
         # 第五列：靜音倒數與開始/結束按鈕
         footer = QHBoxLayout()
@@ -200,14 +218,16 @@ class FloatingTranslatorWindow(QWidget):
         root.addLayout(footer)
 
         screen = QApplication.primaryScreen().availableGeometry()
-        self.resize(520, 225)
-        self.move(screen.width() - 540, 20)
+        self.resize(620, 320)
+        self.move(screen.width() - 640, 20)
         self._drag_pos = None
+        self._committed_src: list[str] = []
+        self._committed_tgt: list[str] = []
 
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setBrush(QBrush(QColor(20, 22, 27, 230)))
+        painter.setBrush(QBrush(QColor(20, 22, 27, 232)))
         painter.setPen(QColor(70, 75, 85, 180))
         painter.drawRoundedRect(self.rect(), 14, 14)
 
@@ -244,11 +264,18 @@ class FloatingTranslatorWindow(QWidget):
     def set_status_text(self, status: str):
         self.title_lbl.setText(f"RealTimeTranslateCat | {status}")
 
+    def clear_transcripts(self):
+        self._committed_src.clear()
+        self._committed_tgt.clear()
+        self.source_box.clear()
+        self.target_box.clear()
+
     def set_recording_state(self, active: bool):
         self.btn_start.setEnabled(not active)
         self.btn_stop.setEnabled(active)
         if active:
             self.prompt_bar.hide()
+            self.clear_transcripts()
         self.set_status_text("紀錄翻譯中" if active else "待命中")
 
     def update_meters(self, source_type: str, rms: float):
@@ -259,8 +286,23 @@ class FloatingTranslatorWindow(QWidget):
             self.spk_bar.setValue(val)
 
     def update_subtitle(self, speaker: str, source: str, target: str, is_final: bool):
-        self.source_lbl.setText(f"[{speaker}] {source}")
-        self.target_lbl.setText(target if is_final else f"{target} ...")
+        src_line = f"[{speaker}] {source}" if source else ""
+        tgt_line = f"[{speaker}] {target}" if target else ""
+        if is_final:
+            if src_line:
+                self._committed_src.append(src_line)
+            if tgt_line:
+                self._committed_tgt.append(tgt_line)
+            src_display = "\n".join(self._committed_src)
+            tgt_display = "\n".join(self._committed_tgt)
+        else:
+            src_display = "\n".join(self._committed_src + ([f"{src_line} ..."] if src_line else []))
+            tgt_display = "\n".join(self._committed_tgt + ([f"{tgt_line} ..."] if tgt_line else []))
+
+        self.source_box.setPlainText(src_display)
+        self.target_box.setPlainText(tgt_display)
+        self.source_box.moveCursor(QTextCursor.MoveOperation.End)
+        self.target_box.moveCursor(QTextCursor.MoveOperation.End)
 
     def update_silence_countdown(self, remaining_sec: int):
         self.silence_lbl.setText(f"無音訊自動結束: {remaining_sec}s")
