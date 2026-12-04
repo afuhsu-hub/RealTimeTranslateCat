@@ -1,11 +1,11 @@
-import asyncio
+﻿import asyncio
 import json
 import os
 import sys
 import time
 import threading
 import numpy as np
-from PySide6.QtCore import QTimer, Signal, QObject
+from PySide6.QtCore import Qt, QTimer, Signal, QObject
 from PySide6.QtGui import QAction, QIcon
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon, QMenu, QMessageBox, QStyle
 
@@ -35,7 +35,10 @@ class RealTimeTranslateCatApp:
         self.root_dir = get_app_root()
         self.save_dir = os.path.join(self.root_dir, "savefile")
         os.makedirs(self.save_dir, exist_ok=True)
-        self.config_path = os.path.join(self.root_dir, "config.json")
+
+        cfg_dir = os.path.join(os.environ.get("LOCALAPPDATA", self.root_dir), "RealTimeTranslateCat")
+        os.makedirs(cfg_dir, exist_ok=True)
+        self.config_path = os.path.join(cfg_dir, "config.json")
         self.api_key = self._load_api_key()
 
         self.window = FloatingTranslatorWindow()
@@ -49,7 +52,7 @@ class RealTimeTranslateCatApp:
         self.utterances: list[dict] = []
         self.record_start_time = 0.0
         self.last_audio_time = 0.0
-        self._prompt_open = False
+        self._prompt_dismissed_until = 0.0
         self._loop = None
         self._pcm_queue = None
         self._vp_buffer = []
@@ -111,6 +114,9 @@ class RealTimeTranslateCatApp:
         self.window.start_requested.connect(self.start_session)
         self.window.stop_requested.connect(self.stop_session)
         self.window.hide_to_tray_requested.connect(self.window.hide)
+        self.window.close_requested.connect(self._quit_app)
+        self.window.prompt_accepted.connect(self.start_session)
+        self.window.prompt_dismissed.connect(lambda: setattr(self, "_prompt_dismissed_until", time.time() + 30))
         self.window.api_key_changed.connect(self._save_api_key)
         self.window.source_lang_changed.connect(lambda code: setattr(self.translator, "source_lang", code))
         self.window.target_lang_changed.connect(lambda code: setattr(self.translator, "target_lang", code))
@@ -122,29 +128,21 @@ class RealTimeTranslateCatApp:
         self.translator.status_changed.connect(self.window.set_status_text)
 
     def _show_audio_test_info(self):
-        QMessageBox.information(
-            self.window,
-            "輸入／輸出音源偵測狀態",
+        msg = QMessageBox(self.window)
+        msg.setWindowTitle("輸入／輸出音源偵測狀態")
+        msg.setText(
             f"麥克風裝置：{self.monitor.mic_device_name}\n"
             f"系統輸出回環：{self.monitor.spk_device_name}\n\n"
-            "請對麥克風說話或播放影片聲音，觀察視窗中的綠色 (Mic) 與藍色 (Spk) 音量條是否有跳動。\n"
-            "若仍無反應，請確認 Windows「隱私權與安全性 → 麥克風」已允許桌面應用程式存取麥克風。",
+            "請對麥克風說話或播放影片聲音，觀察視窗中的綠色 (Mic) 與藍色 (Spk) 音量條是否有跳動。"
         )
+        msg.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
+        msg.exec()
 
     def _on_audio_detected(self):
-        if self.monitor.is_recording or self._prompt_open:
+        if self.monitor.is_recording or time.time() < self._prompt_dismissed_until:
             return
-        self._prompt_open = True
         self.window.showNormal()
-        reply = QMessageBox.question(
-            self.window,
-            "RealTimeTranslateCat",
-            "偵測到系統或麥克風有音訊進出，是否開始即時翻譯與逐字稿紀錄？",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-        )
-        self._prompt_open = False
-        if reply == QMessageBox.StandardButton.Yes:
-            self.start_session()
+        self.window.show_audio_prompt()
 
     def _on_rms_updated(self, source_type: str, rms: float):
         self.window.update_meters(source_type, rms)
@@ -164,7 +162,11 @@ class RealTimeTranslateCatApp:
         if self.monitor.is_recording:
             return
         if not self.api_key:
-            QMessageBox.warning(self.window, "缺少 API Key", "請先點擊右上角「API Key」設定您的 Google AI Studio 金鑰。")
+            msg = QMessageBox(self.window)
+            msg.setWindowTitle("缺少 API Key")
+            msg.setText("請先點擊右上角「API Key」設定您的 Google AI Studio 金鑰。")
+            msg.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
+            msg.exec()
             return
         self.utterances.clear()
         self.record_start_time = time.time()

@@ -1,8 +1,8 @@
-from PySide6.QtCore import Qt, Signal
+﻿from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QPainter, QColor, QBrush
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QComboBox, QApplication, QInputDialog, QMessageBox, QProgressBar, QCheckBox
+    QComboBox, QApplication, QInputDialog, QMessageBox, QProgressBar, QCheckBox, QFrame
 )
 
 
@@ -24,28 +24,31 @@ class FloatingTranslatorWindow(QWidget):
     start_requested = Signal()
     stop_requested = Signal()
     hide_to_tray_requested = Signal()
+    close_requested = Signal()
     source_lang_changed = Signal(str)
     target_lang_changed = Signal(str)
     api_key_changed = Signal(str)
     mic_toggle_changed = Signal(bool)
     spk_toggle_changed = Signal(bool)
     test_audio_requested = Signal()
+    prompt_accepted = Signal()
+    prompt_dismissed = Signal()
 
     def __init__(self):
         super().__init__()
         self.setWindowTitle("RealTimeTranslateCat")
         self.setWindowFlags(
-            Qt.WindowType.FramelessWindowHint
+            Qt.WindowType.Window
+            | Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint
-            | Qt.WindowType.Tool
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(16, 12, 16, 12)
+        root.setContentsMargins(16, 10, 16, 12)
         root.setSpacing(6)
 
-        # 第一列：標題、API Key、隱藏
+        # 第一列：標題 + 功能按鈕 + 右上角 最小化/最大化/關閉
         header = QHBoxLayout()
         self.title_lbl = QLabel("RealTimeTranslateCat | 待命中")
         self.title_lbl.setStyleSheet("color: #9DD2FF; font-size: 12px; font-weight: bold;")
@@ -58,15 +61,54 @@ class FloatingTranslatorWindow(QWidget):
         self.btn_key.setStyleSheet("background: #2D2F33; color: #CCC; border-radius: 4px; padding: 3px 8px;")
         self.btn_key.clicked.connect(self._ask_api_key)
 
-        self.btn_min = QPushButton("隱藏")
-        self.btn_min.setStyleSheet("background: #2D2F33; color: #CCC; border-radius: 4px; padding: 3px 8px;")
+        win_btn_style = (
+            "QPushButton {background: #2D2F33; color: #E0E0E0; border-radius: 4px; padding: 2px 8px; font-weight: bold;}"
+            "QPushButton:hover {background: #3E424B;}"
+        )
+        self.btn_min = QPushButton("－")
+        self.btn_min.setToolTip("最小化隱藏至工具列")
+        self.btn_min.setStyleSheet(win_btn_style)
         self.btn_min.clicked.connect(self.hide_to_tray_requested.emit)
+
+        self.btn_max = QPushButton("□")
+        self.btn_max.setToolTip("最大化 / 還原")
+        self.btn_max.setStyleSheet(win_btn_style)
+        self.btn_max.clicked.connect(self._toggle_maximize)
+
+        self.btn_close = QPushButton("✕")
+        self.btn_close.setToolTip("關閉程式")
+        self.btn_close.setStyleSheet(
+            "QPushButton {background: #2D2F33; color: #E0E0E0; border-radius: 4px; padding: 2px 8px; font-weight: bold;}"
+            "QPushButton:hover {background: #D93025; color: #FFF;}"
+        )
+        self.btn_close.clicked.connect(self.close_requested.emit)
 
         header.addWidget(self.title_lbl, 1)
         header.addWidget(self.btn_test)
         header.addWidget(self.btn_key)
         header.addWidget(self.btn_min)
+        header.addWidget(self.btn_max)
+        header.addWidget(self.btn_close)
         root.addLayout(header)
+
+        # 非阻塞式音訊偵測提示條（取代會卡住視窗的彈窗）
+        self.prompt_bar = QFrame()
+        self.prompt_bar.setStyleSheet("background: #1E3A5F; border-radius: 6px; padding: 4px;")
+        p_layout = QHBoxLayout(self.prompt_bar)
+        p_layout.setContentsMargins(8, 4, 8, 4)
+        p_lbl = QLabel("偵測到音訊進出，是否立即開始翻譯紀錄？")
+        p_lbl.setStyleSheet("color: #FFFFFF; font-size: 12px;")
+        btn_yes = QPushButton("開始")
+        btn_yes.setStyleSheet("background: #1A73E8; color: #FFF; border-radius: 4px; padding: 2px 10px;")
+        btn_yes.clicked.connect(self._on_prompt_yes)
+        btn_no = QPushButton("略過")
+        btn_no.setStyleSheet("background: #3C4043; color: #DDD; border-radius: 4px; padding: 2px 10px;")
+        btn_no.clicked.connect(self._on_prompt_no)
+        p_layout.addWidget(p_lbl, 1)
+        p_layout.addWidget(btn_yes)
+        p_layout.addWidget(btn_no)
+        self.prompt_bar.hide()
+        root.addWidget(self.prompt_bar)
 
         # 第二列：輸入語言 + 翻譯語言 + 音源勾選
         lang_row = QHBoxLayout()
@@ -102,7 +144,7 @@ class FloatingTranslatorWindow(QWidget):
         lang_row.addWidget(self.chk_spk)
         root.addLayout(lang_row)
 
-        # 第三列：即時音量錶（確認收音正常）
+        # 第三列：即時音量錶
         meter_row = QHBoxLayout()
         lbl_m = QLabel("Mic:")
         lbl_m.setStyleSheet("color: #9AA0A6; font-size: 10px;")
@@ -158,22 +200,46 @@ class FloatingTranslatorWindow(QWidget):
         root.addLayout(footer)
 
         screen = QApplication.primaryScreen().availableGeometry()
-        self.resize(500, 215)
-        self.move(screen.width() - 520, 20)
+        self.resize(520, 225)
+        self.move(screen.width() - 540, 20)
         self._drag_pos = None
 
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setBrush(QBrush(QColor(20, 22, 27, 228)))
+        painter.setBrush(QBrush(QColor(20, 22, 27, 230)))
         painter.setPen(QColor(70, 75, 85, 180))
         painter.drawRoundedRect(self.rect(), 14, 14)
 
+    def _toggle_maximize(self):
+        if self.isMaximized():
+            self.showNormal()
+        else:
+            self.showMaximized()
+
+    def show_audio_prompt(self):
+        self.prompt_bar.show()
+
+    def _on_prompt_yes(self):
+        self.prompt_bar.hide()
+        self.prompt_accepted.emit()
+
+    def _on_prompt_no(self):
+        self.prompt_bar.hide()
+        self.prompt_dismissed.emit()
+
     def _ask_api_key(self):
-        key, ok = QInputDialog.getText(self, "設定 Gemini API Key", "請輸入 Google AI Studio API Key:")
-        if ok and key.strip():
-            self.api_key_changed.emit(key.strip())
-            QMessageBox.information(self, "完成", "API Key 已更新。")
+        dlg = QInputDialog(self)
+        dlg.setWindowTitle("設定 Gemini API Key")
+        dlg.setLabelText("請輸入 Google AI Studio API Key:")
+        dlg.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
+        if dlg.exec() and dlg.textValue().strip():
+            self.api_key_changed.emit(dlg.textValue().strip())
+            msg = QMessageBox(self)
+            msg.setWindowTitle("完成")
+            msg.setText("API Key 已更新並儲存。")
+            msg.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
+            msg.exec()
 
     def set_status_text(self, status: str):
         self.title_lbl.setText(f"RealTimeTranslateCat | {status}")
@@ -181,6 +247,8 @@ class FloatingTranslatorWindow(QWidget):
     def set_recording_state(self, active: bool):
         self.btn_start.setEnabled(not active)
         self.btn_stop.setEnabled(active)
+        if active:
+            self.prompt_bar.hide()
         self.set_status_text("紀錄翻譯中" if active else "待命中")
 
     def update_meters(self, source_type: str, rms: float):
@@ -198,11 +266,11 @@ class FloatingTranslatorWindow(QWidget):
         self.silence_lbl.setText(f"無音訊自動結束: {remaining_sec}s")
 
     def mousePressEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton:
+        if event.button() == Qt.MouseButton.LeftButton and not self.isMaximized():
             self._drag_pos = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
 
     def mouseMoveEvent(self, event):
-        if self._drag_pos is not None:
+        if self._drag_pos is not None and not self.isMaximized():
             self.move(event.globalPosition().toPoint() - self._drag_pos)
 
     def mouseReleaseEvent(self, event):
